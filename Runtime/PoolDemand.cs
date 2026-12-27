@@ -36,10 +36,34 @@ namespace Depra.Pooling
 			_entries[prefab] = new Entry(count, settings, false);
 		}
 
+		public IReadOnlyList<PoolWarmup> WarmUp(PoolService service, Action<Exception> report)
+		{
+			var warmups = new List<PoolWarmup>();
+			foreach (var (pool, warmup) in Resolve(service, report))
+			{
+				pool.WarmUp(warmup.Created);
+				warmups.Add(warmup);
+			}
+
+			return warmups;
+		}
+
 		public async Task<IReadOnlyList<PoolWarmup>> WarmUpAsync(PoolService service, Action<Exception> report,
 			CancellationToken token)
 		{
 			var warmups = new List<PoolWarmup>();
+			foreach (var (pool, warmup) in Resolve(service, report))
+			{
+				await pool.WarmUpAsync(warmup.Created, token);
+				warmups.Add(warmup);
+			}
+
+			return warmups;
+		}
+
+		private IEnumerable<(UnityObjectPool<PooledGameObject> Pool, PoolWarmup Warmup)> Resolve(PoolService service,
+			Action<Exception> report)
+		{
 			_entries.Clear();
 			foreach (var source in _sources)
 			{
@@ -62,16 +86,13 @@ namespace Depra.Pooling
 					}
 
 					var created = Math.Max(0, entry.Count - pool.CountAll);
-					await pool.WarmUpAsync(created, token);
-					warmups.Add(new PoolWarmup(prefab, entry.Count, created));
+					yield return (pool, new PoolWarmup(prefab, entry.Count, created));
 				}
 			}
 			finally
 			{
 				_entries.Clear();
 			}
-
-			return warmups;
 		}
 
 		private static bool TryGetPool(PoolService service, PooledGameObject prefab, PoolSettings settings,
