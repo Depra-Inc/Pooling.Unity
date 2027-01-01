@@ -339,13 +339,19 @@ namespace Depra.Pooling
 			}
 
 			[MethodImpl(MethodImplOptions.AggressiveInlining)]
-			public void OnEnable(object key, TPooled instance) => instance.transform.SetParent(null);
+			public void OnEnable(object key, TPooled instance)
+			{
+				instance.transform.SetParent(null);
+				instance.gameObject.SetActive(true);
+			}
 
 			[MethodImpl(MethodImplOptions.AggressiveInlining)]
 			public void OnDisable(object key, TPooled instance)
 			{
 				if (instance)
 				{
+					// GPU Resident Drawer keeps drawing meshes hidden only by an inactive parent.
+					instance.gameObject.SetActive(false);
 					instance.transform.SetParent(_parent);
 				}
 			}
