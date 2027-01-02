@@ -21,19 +21,8 @@ namespace Depra.Pooling
 			{
 				foreach (var (prefab, settings) in bank.Entries)
 				{
-					var instanceId = prefab.GetInstanceID();
-					if (service.IsRegistered(instanceId))
-					{
-						continue;
-					}
-
-					var objectPool = new UnityObjectPool<PooledGameObject>(prefab, settings);
-					service.Register(instanceId, objectPool);
-
-					if (settings.WarmupCapacity > 0)
-					{
-						objectPool.WarmUp(Math.Min(settings.WarmupCapacity, settings.MaxCapacity));
-					}
+					var pool = GetOrCreatePool(service, prefab, settings);
+					pool?.WarmUp(Shortage(pool, settings));
 				}
 			}
 		}
@@ -45,25 +34,32 @@ namespace Depra.Pooling
 			{
 				foreach (var (prefab, settings) in bank.Entries)
 				{
-					var instanceId = prefab.GetInstanceID();
-					if (service.IsRegistered(instanceId))
+					var pool = GetOrCreatePool(service, prefab, settings);
+					if (pool != null)
 					{
-						continue;
-					}
-
-					var objectPool = new UnityObjectPool<PooledGameObject>(prefab, settings);
-					service.Register(instanceId, objectPool);
-
-					if (settings.WarmupCapacity > 0)
-					{
-						var count = Math.Min(settings.WarmupCapacity, settings.MaxCapacity);
-						var task = objectPool.WarmUpAsync(count, cancellationToken);
-						tasks.Add(task);
+						tasks.Add(pool.WarmUpAsync(Shortage(pool, settings), cancellationToken));
 					}
 				}
 			}
 
 			return Task.WhenAll(tasks);
 		}
+
+		private static UnityObjectPool<PooledGameObject> GetOrCreatePool(PoolService service, PooledGameObject prefab,
+			PoolSettings settings)
+		{
+			var key = prefab.GetInstanceID();
+			if (service.IsRegistered(key))
+			{
+				return ((IPoolService) service).Pool<PooledGameObject>(key) as UnityObjectPool<PooledGameObject>;
+			}
+
+			var pool = new UnityObjectPool<PooledGameObject>(prefab, settings);
+			service.Register(key, pool);
+			return pool;
+		}
+
+		private static int Shortage(UnityObjectPool<PooledGameObject> pool, PoolSettings settings) =>
+			Math.Max(0, Math.Min(settings.WarmupCapacity, settings.MaxCapacity) - pool.CountAll);
 	}
 }
