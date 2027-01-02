@@ -2,6 +2,7 @@
 // © 2024-2025 Depra <n.melnikov@depra.org>
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +19,7 @@ namespace Depra.Pooling
 	[Il2CppSetOption(Option.NullChecks, false)]
 	[Il2CppSetOption(Option.ArrayBoundsChecks, false)]
 #endif
-	public sealed class UnityObjectPool<TPooled> : IDisposable, IAsyncPool<TPooled>, IPoolHandle<TPooled>
+	public sealed class UnityObjectPool<TPooled> : IDisposable, IAsyncPool<TPooled>, IPoolHandle<TPooled>, IResettablePool
 		where TPooled : MonoBehaviour, IPooled
 	{
 		private readonly int _maxCapacity;
@@ -26,7 +27,8 @@ namespace Depra.Pooling
 		private readonly Factory _objectFactory;
 		private readonly OverflowStrategy _overflowStrategy;
 		private readonly IBorrowBuffer<PooledInstance<TPooled>> _passiveInstances;
-		private readonly BorrowCircularList<PooledInstance<TPooled>> _activeInstances;
+		private readonly HashSet<TPooled> _taken = new();
+		private BorrowCircularList<PooledInstance<TPooled>> _activeInstances;
 
 		public UnityObjectPool(TPooled prefab, PoolSettings settings)
 		{
@@ -35,7 +37,7 @@ namespace Depra.Pooling
 			_maxCapacity = settings.MaxCapacity;
 			_overflowStrategy = settings.OverflowStrategy;
 			_objectFactory = new Factory(prefab.name, prefab);
-			_activeInstances = new BorrowCircularList<PooledInstance<TPooled>>(settings.MaxCapacity, DisposeInstance);
+			_activeInstances = CreateActiveInstances();
 			_passiveInstances = BorrowBuffer.Create<PooledInstance<TPooled>>(settings.BorrowStrategy, settings.Capacity, DisposeInstance);
 		}
 
@@ -44,6 +46,7 @@ namespace Depra.Pooling
 			_activeInstances.Dispose();
 			_passiveInstances.Dispose();
 			_objectFactory.Dispose();
+			_taken.Clear();
 		}
 
 		public object Key { get; }
@@ -88,8 +91,7 @@ namespace Depra.Pooling
 				obj = ReusePassiveInstance(out instance);
 			}
 
-			instance.OnPoolGet();
-			_activeInstances.Add(instance);
+			Take(instance);
 
 			return obj;
 		}
@@ -114,8 +116,7 @@ namespace Depra.Pooling
 					{
 						var obj = ReusePassiveInstance(out var instance);
 						results[lastIndex++] = obj;
-						instance.OnPoolGet();
-						_activeInstances.Add(instance);
+						Take(instance);
 					}
 				}
 			}
@@ -142,8 +143,7 @@ namespace Depra.Pooling
 					_objectFactory.OnEnable(Key, obj);
 
 					var instance = new PooledInstance<TPooled>(this, obj);
-					instance.OnPoolGet();
-					_activeInstances.Add(instance);
+					Take(instance);
 				}
 			}
 
@@ -183,7 +183,7 @@ namespace Depra.Pooling
 				throw new ArgumentNullException(nameof(obj), "Cannot release a null object.");
 			}
 
-			if (!obj)
+			if (!_taken.Remove(obj) || !obj)
 			{
 				return;
 			}
@@ -196,12 +196,60 @@ namespace Depra.Pooling
 			{
 				_passiveInstances.Add(instance);
 			}
+			else
+			{
+				--CountAll;
+				_objectFactory.Destroy(Key, obj);
+			}
 
-			if (CountActive > 0)
+			if (_activeInstances.Count > 0)
 			{
 				_activeInstances.Remove(instance);
 			}
 		}
+
+		public int DestroyTaken()
+		{
+			var taken = new TPooled[_taken.Count];
+			_taken.CopyTo(taken);
+			_taken.Clear();
+			_activeInstances = CreateActiveInstances();
+			CountAll = CountPassive;
+
+			var destroyed = 0;
+			foreach (var obj in taken)
+			{
+				if (!obj)
+				{
+					continue;
+				}
+
+				try
+				{
+					obj.OnPoolSleep();
+				}
+				catch (Exception exception)
+				{
+					Debug.LogException(exception, obj);
+				}
+
+				_objectFactory.Destroy(Key, obj);
+				destroyed++;
+			}
+
+			return destroyed;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private void Take(PooledInstance<TPooled> instance)
+		{
+			instance.OnPoolGet();
+			_activeInstances.Add(instance);
+			_taken.Add(instance.Obj);
+		}
+
+		private BorrowCircularList<PooledInstance<TPooled>> CreateActiveInstances() =>
+			new(_maxCapacity, DisposeInstance);
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		private void AddAsleep(TPooled obj)
@@ -253,6 +301,7 @@ namespace Depra.Pooling
 			if (!instance.Obj)
 			{
 				--CountAll;
+				_taken.Remove(instance.Obj);
 				return CreateInstance(out instance);
 			}
 
